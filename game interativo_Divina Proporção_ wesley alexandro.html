@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Golden Ratio: Sacred Geometry</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Roboto:wght@300;400&display=swap');
+
+
+body {
+  margin: 0;
+  background-color: #050505;
+  color: #FFD700;
+  font-family: 'Roboto', sans-serif;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100vh;
+  touch-action: none;
+  user-select: none;
+}
+
+
+#ui-container {
+  position: absolute; top: 0; left: 0; width: 100%;
+  padding: 20px; box-sizing: border-box;
+  display: flex; justify-content: space-between; align-items: center;
+  background: linear-gradient(to bottom, rgba(0,0,0,0.8), transparent);
+  z-index: 10; pointer-events: none;
+}
+
+
+.hud-title { font-family: 'Orbitron'; color: #FFD700; font-size: 1.2rem; text-shadow: 0 0 10px rgba(255,215,0,0.4); }
+.hud-sub { font-size: 0.8rem; color: #888; text-transform: uppercase; letter-spacing: 2px; }
+.score-group { text-align: right; }
+#score-val { font-size: 1.6rem; color: #fff; text-shadow: 0 0 5px #FFD700; }
+#combo-meter {
+  color: #00ffea; font-size: 1.1rem; opacity: 0;
+  transition: opacity 0.2s, color 0.2s;
+  text-shadow: 0 0 5px currentColor;
+}
+
+
+#game-container {
+  flex-grow: 1; width: 100%; position: relative;
+  background: radial-gradient(circle at center, #1a1a1a 0%, #000 100%);
+}
+
+
+canvas { display: block; cursor: crosshair; }
+
+
+/* Modal */
+#modal-overlay {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  background: rgba(0,0,0,0.9); display: flex;
+  justify-content: center; align-items: center; z-index: 20;
+  backdrop-filter: blur(5px);
+}
+
+
+#modal-box {
+  background: #0a0a0a; border: 1px solid #FFD700; padding: 40px;
+  text-align: center; max-width: 400px;
+  box-shadow: 0 0 40px rgba(255, 215, 0, 0.2);
+}
+
+
+.btn {
+  background: transparent; color: #FFD700; border: 1px solid #FFD700;
+  padding: 10px 30px; font-family: 'Orbitron'; cursor: pointer;
+  margin-top: 20px; transition: 0.2s;
+}
+.btn:hover { background: #FFD700; color: #000; box-shadow: 0 0 20px #FFD700; }
+</style>
+</head>
+<body>
+
+
+<div id="ui-container">
+  <div>
+    <div class="hud-title">DIVINA PROPORÇÃO</div>
+    <div class="hud-sub" id="level-name"></div>
+  </div>
+  <div class="score-group">
+    <div class="hud-sub">SCORE</div>
+    <div id="score-val">0</div>
+    <div id="combo-meter">x1</div>
+  </div>
+</div>
+
+
+<div id="game-container">
+  <canvas id="gameCanvas"></canvas>
+</div>
+
+
+<div id="modal-overlay">
+  <div id="modal-box">
+    <h2 class="hud-title" id="m-title"></h2>
+    <p style="color:#ccc; margin: 20px 0;" id="m-desc"></p>
+    <button class="btn" id="m-btn"></button>
+  </div>
+</div>
+<script>
+// --- AUDIO SYSTEM ---
+const AudioSys = {
+  ctx: null,
+  init: function() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); },
+  playTone: function(freq, type, dur) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+    gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + dur);
+    osc.connect(gain); gain.connect(this.ctx.destination);
+    osc.start(); osc.stop(this.ctx.currentTime + dur);
+  },
+  playChord: function(base, type = 'sine') {
+    this.playTone(base, type, 0.5);
+    setTimeout(() => this.playTone(base * 1.618, 'triangle', 0.3), 100);
+  },
+  playError: function() {
+    this.playTone(150, 'sawtooth', 0.4);
+    this.playTone(140, 'sawtooth', 0.4);
+  }
+};
+
+
+// --- CONFIGURAÇÃO DAS FASES ---
+const LEVELS = {
+  1: { name: "A Espiral (Construção)", type: "spiral", steps: 8, instructions: "Clique na área correta para construir os quadrados. Depois, trace a espiral áurea." },
+  2: { name: "O Pentagrama", type: "connect_star", points: 5, correctSequence: [0, 2, 4, 1, 3, 0], instructions: "Conecte os pontos na ordem geométrica correta." },
+  3: { name: "O Triângulo Áureo", type: "find_triangle", points: 5, correctSequence: [4, 0, 1, 4], instructions: "Ligue os 3 vértices para formar o Triângulo Áureo do topo (ângulo 36°)." }
+};
+
+
+const FIBONACCI = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89];
+const PHI = 1.61803398875;
+
+
+// --- ENGINE ---
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let width, height;
+
+
+let gameState = {
+  level: 1,
+  score: 0,
+  combo: 1,
+  lastClickTime: 0,
+  // Spiral Data
+  rects: [],
+  targetRect: null,
+  spiralSubPhase: 'construction', // 'construction' ou 'tracing'
+  traceIndex: 1, // começa no 1
+  // Geometry Data
+  nodes: [],
+  connections: [],
+  nextNodeIndex: 0,
+  // Visuals
+  scale: 1, offsetX: 0, offsetY: 0,
+  particles: [],
+  shake: 0
+};
+
+
+function resize() {
+  width = canvas.width = window.innerWidth;
+  height = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+
+
+// --- SISTEMA DE FASES ---
+function startLevel(lvl) {
+  gameState.level = lvl;
+  gameState.rects = [];
+  gameState.nodes = [];
+  gameState.connections = [];
+  gameState.nextNodeIndex = 0;
+  gameState.spiralSubPhase = 'construction';
+  gameState.traceIndex = 1;
+  document.getElementById('level-name').innerText = LEVELS[lvl].name;
+  if (LEVELS[lvl].type === 'spiral') {
+    initSpiral();
+  } else {
+    initGeometryLevel();
+  }
+}
+
+
+function initGeometryLevel() {
+  const radius = 200;
+  const cx = 0, cy = 0;
+  gameState.nodes = [];
+  for(let i=0; i<5; i++) {
+    const angle = (i * 72 - 90) * Math.PI / 180;
+    gameState.nodes.push({ id: i, x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle), active: false });
+  }
+  const correctSequence = LEVELS[gameState.level].correctSequence;
+  if (correctSequence && correctSequence.length > 0) {
+    gameState.nodes[correctSequence[0]].active = true;
+    gameState.nextNodeIndex = 1;
+  }
+  centerViewPoints();
+}
+// --- FASE 1: ESPIRAL (Construção + Traçado) ---
+function initSpiral() {
+  gameState.rects = [{ x: 0, y: 0, size: 1, dir: 3 }];
+  gameState.spiralSubPhase = 'construction';
+  gameState.traceIndex = 1;
+  nextSpiralStep();
+  updateScore();
+}
+
+
+function nextSpiralStep() {
+  if (gameState.rects.length >= LEVELS[gameState.level].steps) {
+    // muda para sub-fase de traçado
+    gameState.spiralSubPhase = 'tracing';
+    gameState.rects = gameState.rects.slice(0, LEVELS[gameState.level].steps);
+    showModal("SUCESSO!", "Fase de Construção completa. Agora, trace a Espiral Áurea clicando nos cantos internos.", "TRAÇAR ESPIRAL", () => { /* fecha modal */ });
+    centerView();
+    return;
+  }
+
+
+  const idx = gameState.rects.length;
+  const prev = gameState.rects[idx-1];
+  const size = FIBONACCI[idx];
+  const nextDir = (prev.dir + 1) % 4;
+  const bounds = getBounds(gameState.rects);
+
+
+  let tx, ty;
+  switch(nextDir) {
+    case 0: tx = bounds.maxX; ty = bounds.minY; break;
+    case 1: tx = bounds.minX; ty = bounds.maxY; break;
+    case 2: tx = bounds.minX - size; ty = bounds.minY; break;
+    case 3: tx = bounds.minX; ty = bounds.minY - size; break;
+  }
+  gameState.targetRect = { x: tx, y: ty, size: size, dir: nextDir };
+  centerView();
+}
+
+
+// Centro do próximo arco (canto interno do quadrado atual)
+function getNextTracingCenter(index) {
+  const nextRect = gameState.rects[index];
+  if (!nextRect) return null;
+  let cx, cy;
+  switch(nextRect.dir) {
+    case 0: cx = nextRect.x;                 cy = nextRect.y + nextRect.size; break; // Bottom-Left
+    case 1: cx = nextRect.x;                 cy = nextRect.y;                  break; // Top-Left
+    case 2: cx = nextRect.x + nextRect.size; cy = nextRect.y;                  break; // Top-Right
+    case 3: cx = nextRect.x + nextRect.size; cy = nextRect.y + nextRect.size; break; // Bottom-Right
+  }
+  return { x: cx, y: cy };
+}
+
+
+function handleSpiralClick(cx, cy) {
+  if (gameState.spiralSubPhase === 'construction') {
+    handleSpiralConstructionClick(cx, cy);
+  } else {
+    handleSpiralTracingClick(cx, cy);
+  }
+}
+
+
+function handleSpiralConstructionClick(cx, cy) {
+  if(!gameState.targetRect) return;
+
+
+  const t = gameState.targetRect;
+  const pos = toScreen(t.x, t.y);
+  const s = t.size * gameState.scale;
+  const tol = 50;
+
+
+  if (cx >= pos.x - tol && cx <= pos.x + s + tol && cy >= pos.y - tol && cy <= pos.y + s + tol) {
+    const now = Date.now();
+    if (now - gameState.lastClickTime < 1500) gameState.combo++; else gameState.combo = 1;
+    gameState.lastClickTime = now;
+    gameState.score += (100 * gameState.combo);
+
+
+    createParticles(cx, cy, '#FFD700');
+    AudioSys.playChord(440 + (gameState.rects.length * 20));
+
+
+    gameState.rects.push(t);
+    updateScore();
+    nextSpiralStep();
+  } else {
+    handleFail();
+  }
+}
+
+
+function handleSpiralTracingClick(cx, cy) {
+  if (gameState.traceIndex >= LEVELS[gameState.level].steps) {
+  setTimeout(endLevel, 500);
+  return;
+}
+
+
+  const targetCenter = getNextTracingCenter(gameState.traceIndex);
+  if (!targetCenter) return;
+
+
+  const p = toScreen(targetCenter.x, targetCenter.y);
+  const dist = Math.hypot(cx - p.x, cy - p.y);
+  const tol = 40;
+
+
+  if (dist < tol) {
+    createParticles(p.x, p.y, '#00FFEA');
+    AudioSys.playChord(600 + (gameState.traceIndex * 50), 'sine');
+    gameState.score += 150 * gameState.traceIndex;
+    updateScore();
+    gameState.traceIndex++;
+
+
+   if (gameState.traceIndex >= LEVELS[gameState.level].steps) {
+  showModal("TRAÇADO COMPLETO", "Você traçou a Espiral Áurea com precisão.", "PRÓXIMA FASE", () => endLevel());
+}
+  } else {
+    handleFail();
+  }
+}
+// --- FASES 2 & 3: GEOMETRIA ---
+function handleGeometryClick(cx, cy) {
+  let clickedNode = null;
+
+
+  gameState.nodes.forEach(n => {
+    const p = toScreen(n.x, n.y);
+    const dist = Math.hypot(cx - p.x, cy - p.y);
+    if(dist < 40) clickedNode = n;
+  });
+
+
+  if (clickedNode) {
+    const correctSequence = LEVELS[gameState.level].correctSequence;
+    const targetId = correctSequence[gameState.nextNodeIndex];
+
+
+    if (clickedNode.id === targetId) {
+      gameState.score += 200;
+      createParticles(cx, cy, '#00FF00');
+      AudioSys.playChord(880 - (gameState.nextNodeIndex * 50), 'triangle');
+
+
+      clickedNode.active = true;
+
+
+      if (gameState.nextNodeIndex > 0) {
+        const prevId = correctSequence[gameState.nextNodeIndex - 1];
+        const prevNode = gameState.nodes[prevId];
+        gameState.connections.push({ p1: prevNode, p2: clickedNode });
+      }
+
+
+      gameState.nextNodeIndex++;
+      if (gameState.nextNodeIndex >= correctSequence.length) {
+        setTimeout(endLevel, 500);
+      }
+    } else {
+      handleFail();
+    }
+  }
+}
+
+
+function handleFail() {
+  gameState.combo = 1;
+  gameState.shake = 15;
+  AudioSys.playError();
+  gameState.score = Math.max(0, gameState.score - 50);
+  updateScore();
+}
+
+
+function updateScore() {
+  document.getElementById('score-val').innerText = gameState.score;
+  const cm = document.getElementById('combo-meter');
+  cm.innerText = "x" + gameState.combo;
+  cm.style.opacity = gameState.combo > 1 ? 1 : 0;
+  cm.style.color = gameState.combo >= 4 ? '#FF00FF' : '#00ffea';
+}
+
+
+function endLevel() {
+  const next = gameState.level + 1;
+  if (LEVELS[next]) {
+    showModal("FASE COMPLETA", LEVELS[next].instructions, "CONTINUAR", () => startLevel(next));
+  } else {
+    showModal("MESTRE ÁUREO", `Você dominou a geometria sagrada. Score Final: ${gameState.score}`, "REINICIAR", () => startLevel(1));
+  }
+}
+// --- RENDER ---
+function loop() {
+  let sx = (Math.random()-0.5)*gameState.shake;
+  let sy = (Math.random()-0.5)*gameState.shake;
+  gameState.shake *= 0.9;
+
+
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.clearRect(-10, -10, width+20, height+20);
+
+
+  const type = LEVELS[gameState.level].type;
+  if (type === 'spiral') {
+    drawSpiralMode();
+  } else {
+    drawGeometryMode();
+  }
+
+
+  updateParticles();
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+
+
+function drawSpiralMode() {
+  // desenha quadrados
+  gameState.rects.forEach(r => {
+    const pos = toScreen(r.x, r.y);
+    const s = r.size * gameState.scale;
+    ctx.strokeStyle = '#FFD700'; ctx.lineWidth = 2;
+    ctx.strokeRect(pos.x, pos.y, s, s);
+  });
+
+
+  // alvo na construção
+  if(gameState.spiralSubPhase === 'construction' && gameState.targetRect) {
+    const r = gameState.targetRect;
+    const pos = toScreen(r.x, r.y);
+    const s = r.size * gameState.scale;
+
+
+    ctx.strokeStyle = `rgba(255, 215, 0, ${(Math.sin(Date.now()/200)+1)/2})`;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(pos.x, pos.y, s, s);
+    ctx.fillStyle = 'rgba(255, 215, 0, 0.1)';
+    ctx.fillRect(pos.x, pos.y, s, s);
+  }
+
+
+  // traçado da espiral
+  if (gameState.spiralSubPhase === 'tracing' && gameState.rects.length > 1) {
+    ctx.beginPath();
+    ctx.strokeStyle = '#00FFEA';
+    ctx.lineWidth = 4;
+
+
+    for (let i = 1; i < gameState.traceIndex; i++) {
+      const r_arc = gameState.rects[i];
+      const s_arc = r_arc.size * gameState.scale;
+      const p_arc = toScreen(r_arc.x, r_arc.y);
+
+
+      let cx_arc, cy_arc, sa_arc, ea_arc;
+      if(r_arc.dir == 0){cx_arc=p_arc.x;cy_arc=p_arc.y+s_arc;sa_arc=1.5*Math.PI;ea_arc=2*Math.PI;}
+      else if(r_arc.dir == 1){cx_arc=p_arc.x;cy_arc=p_arc.y;sa_arc=0;ea_arc=0.5*Math.PI;}
+      else if(r_arc.dir == 2){cx_arc=p_arc.x+s_arc;cy_arc=p_arc.y;sa_arc=0.5*Math.PI;ea_arc=1*Math.PI;}
+      else if(r_arc.dir == 3){cx_arc=p_arc.x+s_arc;cy_arc=p_arc.y+s_arc;sa_arc=1*Math.PI;ea_arc=1.5*Math.PI;}
+
+
+      if (i === 1) {
+        const p0 = toScreen(gameState.rects[0].x + gameState.rects[0].size, gameState.rects[0].y);
+        ctx.moveTo(p0.x, p0.y);
+      }
+      ctx.arc(cx_arc, cy_arc, s_arc, sa_arc, ea_arc);
+    }
+    ctx.stroke();
+
+
+    const nextCenter = getNextTracingCenter(gameState.traceIndex);
+    if (nextCenter) {
+      const p = toScreen(nextCenter.x, nextCenter.y);
+      ctx.strokeStyle = `rgba(0, 255, 234, ${(Math.sin(Date.now()/200)+1)/2})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 25, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#00FFEA';
+      ctx.beginPath(); ctx.arc(p.x, p.y, 10, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+
+function drawGeometryMode() {
+  // conexões
+  ctx.strokeStyle = '#FFD700';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  gameState.connections.forEach(c => {
+    const p1 = toScreen(c.p1.x, c.p1.y);
+    const p2 = toScreen(c.p2.x, c.p2.y);
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+  });
+  ctx.stroke();
+
+
+  // nós
+  gameState.nodes.forEach(n => {
+    const p = toScreen(n.x, n.y);
+    if (n.active) {
+      ctx.shadowBlur = 20; ctx.shadowColor = '#00FF00';
+      ctx.fillStyle = '#FFF';
+    } else {
+      ctx.shadowBlur = 0; ctx.fillStyle = '#333';
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 10, 0, Math.PI*2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+
+    const correctSequence = LEVELS[gameState.level].correctSequence;
+    const targetId = correctSequence[gameState.nextNodeIndex];
+    if (n.id === targetId) {
+      ctx.strokeStyle = `rgba(0, 255, 0, ${(Math.sin(Date.now()/200)+1)/2})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 25, 0, Math.PI*2); ctx.stroke();
+    }
+  });
+}
+
+
+// --- UTILS ---
+function toScreen(x, y) {
+  return { x: x * gameState.scale + gameState.offsetX, y: y * gameState.scale + gameState.offsetY };
+}
+
+
+function getBounds(rects) {
+  if(rects.length===0) return {minX:0,minY:0,maxX:1,maxY:1};
+  let minX=Infinity, minY=Infinity, maxX=-Infinity, maxY=-Infinity;
+  rects.forEach(r=>{
+    minX=Math.min(minX,r.x);
+    minY=Math.min(minY,r.y);
+    maxX=Math.max(maxX,r.x+r.size);
+    maxY=Math.max(maxY,r.y+r.size);
+  });
+  return {minX, minY, maxX, maxY};
+}
+
+
+function centerView() {
+  const all = [...gameState.rects];
+  if(gameState.targetRect) all.push(gameState.targetRect);
+  const bounds = getBounds(all);
+  const m = 100;
+  const s = Math.min((width-m*2)/(bounds.maxX-bounds.minX), (height-m*2)/(bounds.maxY-bounds.minY));
+  gameState.scale = s;
+  gameState.offsetX = (width - (bounds.maxX-bounds.minX)*s)/2 - bounds.minX*s;
+  gameState.offsetY = (height - (bounds.maxY-bounds.minY)*s)/2 - bounds.minY*s;
+}
+
+
+function centerViewPoints() {
+  gameState.scale = Math.min(width, height) / 500;
+  gameState.offsetX = width/2;
+  gameState.offsetY = height/2;
+}
+
+
+// --- PARTICLES ---
+function createParticles(x, y, color) {
+  for(let i=0; i<15; i++) {
+    gameState.particles.push({x, y, vx:(Math.random()-0.5)*5, vy:(Math.random()-0.5)*5, life:1, color});
+  }
+}
+
+
+function updateParticles() {
+  for(let i=gameState.particles.length-1; i>=0; i--) {
+    let p = gameState.particles[i];
+    p.x+=p.vx; p.y+=p.vy; p.life-=0.05;
+    if(p.life<=0) gameState.particles.splice(i,1);
+    else {
+      ctx.globalAlpha=p.life;
+      ctx.fillStyle=p.color;
+      ctx.beginPath(); ctx.arc(p.x,p.y,3,0,6.28); ctx.fill();
+      ctx.globalAlpha=1;
+    }
+  }
+}
+
+
+// --- MODAL ---
+const mOverlay = document.getElementById('modal-overlay');
+const mTitle = document.getElementById('m-title');
+const mDesc = document.getElementById('m-desc');
+const mBtn = document.getElementById('m-btn');
+
+
+function showModal(t, d, b, action) {
+  mTitle.innerText = t; mDesc.innerText = d; mBtn.innerText = b;
+  mOverlay.style.display = 'flex';
+  mBtn.onclick = () => { mOverlay.style.display = 'none'; action(); };
+}
+
+
+// --- INIT ---
+canvas.addEventListener('pointerdown', (e) => {
+  AudioSys.init();
+  const rect = canvas.getBoundingClientRect();
+  const cx = e.clientX - rect.left;
+  const cy = e.clientY - rect.top;
+  const type = LEVELS[gameState.level].type;
+  if (type === 'spiral') handleSpiralClick(cx, cy);
+  else handleGeometryClick(cx, cy);
+});
+
+
+resize();
+showModal("DIVINA PROPORÇÃO", LEVELS[1].instructions, "INICIAR JORNADA", () => startLevel(1));
+loop();
+</script>
+</body>
+</html>
+
+
+
